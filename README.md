@@ -22,7 +22,7 @@ git log v1.0.0..HEAD
                                   └──────────┬────────────┘  gaps filled by heuristics
                                              ▼
                                   ┌───────────────────────┐
-                                  │ highlights + upgrade  │  breaking change with no
+                                  │ highlights + upgrade  │  each breaking commit with no
                                   │ notes (Claude)        │  upgrade note → warning
                                   └──────────┬────────────┘
                                              ▼
@@ -32,7 +32,7 @@ git log v1.0.0..HEAD
 Design choices:
 
 - **The model never writes free text that code parses.** Every call goes through `output_config.format` with a JSON schema generated from Pydantic models, and the response is validated again on our side.
-- **Guardrails don't trust the model.** The model must return exactly one note per commit. Missing, duplicated, or invented shas are repaired, and each repair is listed under *Generator warnings* in the output.
+- **Guardrails don't trust the model.** The model must return exactly one note per commit. Missing, duplicated, or invented shas are repaired. Upgrade notes also carry commit shas, so every missing breaking-change note is reported under *Generator warnings*, even if other upgrade notes are present. This checks coverage, not whether the prose gives correct migration steps; review notes before publishing.
 - **It degrades instead of failing.** If the API is unreachable or declines, a deterministic classifier (Conventional Commits + file-path rules) fills in, and the output says so.
 - **Truncation is explicit.** Diff excerpts are capped per commit, and the prompt tells the model when an excerpt is cut, so nothing is silently dropped.
 - **Refusal fallback is on.** Requests use the server-side `fallbacks: "default"` option, so a safety decline is retried on a fallback model within the same call.

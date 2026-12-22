@@ -40,12 +40,19 @@ class BatchAnalysis(BaseModel):
     notes: list[CommitNote]
 
 
+class UpgradeNote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sha: str
+    instruction: str
+
+
 class Highlights(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     headline: str
     highlights: list[str]
-    upgrade_notes: list[str]
+    upgrade_notes: list[UpgradeNote]
 
 
 @dataclass
