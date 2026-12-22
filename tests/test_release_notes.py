@@ -9,7 +9,7 @@ import pytest
 from release_notes_ai.git_source import collect_commits
 from release_notes_ai.heuristics import OfflineLLM, classify
 from release_notes_ai.llm import LLMError, strict_json_schema
-from release_notes_ai.models import BatchAnalysis, CommitNote, Highlights
+from release_notes_ai.models import BatchAnalysis, Commit, CommitNote, Highlights, UpgradeNote
 from release_notes_ai.pipeline import analyze
 from release_notes_ai.render import to_markdown
 
@@ -83,6 +83,67 @@ def test_guardrail_repairs_model_output(repo: Path) -> None:
     joined = " ".join(rn.issues)
     assert "unknown sha" in joined and "duplicate" in joined and "skipped" in joined
     assert "no upgrade notes" in joined  # breaking commit present, highlights gave none
+
+
+def test_checklist_flags_each_missing_upgrade_note() -> None:
+    commits = [
+        Commit(sha="a" * 40, author="Test", subject="feat!: require an explicit currency", body=""),
+        Commit(sha="b" * 40, author="Test", subject="fix!: rename the export option", body=""),
+    ]
+
+    class PartialUpgradeLLM(OfflineLLM):
+        def generate(self, *, system, prompt, schema):
+            if schema is Highlights:
+                assert all(f"[BREAKING] {commit.sha}:" in prompt for commit in commits)
+                return Highlights(
+                    headline="Breaking changes",
+                    highlights=[],
+                    upgrade_notes=[UpgradeNote(sha=commits[0].sha, instruction="Set currency explicitly.")],
+                )
+            return super().generate(system=system, prompt=prompt, schema=schema)
+
+    rn = analyze(commits, PartialUpgradeLLM(commits))
+    assert rn.upgrade_notes == ["Set currency explicitly."]
+    assert rn.issues == ["missing upgrade note for breaking commit bbbbbbbbbb: Rename the export option"]
+    md = to_markdown(rn)
+    assert "## Generator warnings" in md
+    assert "missing upgrade note for breaking commit bbbbbbbbbb" in md
+
+    offline = analyze(commits, OfflineLLM(commits))
+    assert offline.upgrade_notes == ["Require an explicit currency", "Rename the export option"]
+    assert not offline.issues
+
+
+def test_invalid_upgrade_notes_do_not_count_as_coverage() -> None:
+    commits = [
+        Commit(sha="a" * 40, author="Test", subject="feat!: rename the export option", body=""),
+        Commit(sha="b" * 40, author="Test", subject="fix: format export", body=""),
+    ]
+
+    class InvalidUpgradeLLM(OfflineLLM):
+        def generate(self, *, system, prompt, schema):
+            if schema is Highlights:
+                return Highlights(
+                    headline="Export changes",
+                    highlights=[],
+                    upgrade_notes=[
+                        UpgradeNote(sha=commits[0].sha, instruction="  "),
+                        UpgradeNote(sha=commits[1].sha, instruction="Not a breaking change."),
+                        UpgradeNote(sha="f" * 40, instruction="Unknown commit."),
+                        UpgradeNote(sha=commits[0].sha, instruction="Use the new option."),
+                        UpgradeNote(sha=commits[0].sha, instruction="Duplicate."),
+                    ],
+                )
+            return super().generate(system=system, prompt=prompt, schema=schema)
+
+    rn = analyze(commits, InvalidUpgradeLLM(commits))
+    assert rn.upgrade_notes == ["Use the new option."]
+    assert rn.issues == [
+        "dropped blank upgrade note for aaaaaaaaaa",
+        "dropped upgrade note for unknown or non-breaking sha bbbbbbbbbb",
+        "dropped upgrade note for unknown or non-breaking sha ffffffffff",
+        "dropped duplicate upgrade note for aaaaaaaaaa",
+    ]
 
 
 class FailingLLM:

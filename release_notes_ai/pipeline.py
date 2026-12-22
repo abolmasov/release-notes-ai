@@ -17,8 +17,10 @@ If a diff excerpt is marked TRUNCATED, judge from what is shown and say so in ri
 
 HIGHLIGHTS_SYSTEM = """You write the top section of release notes.
 Given categorized change notes, produce: a one-line headline, up to 5 highlights users
-care about most, and upgrade notes covering every breaking change (empty if none).
-Only use facts present in the notes."""
+care about most, and one upgrade note per breaking change (empty if none).
+For each upgrade note, copy the full sha from the corresponding [BREAKING] line
+and put the user-facing upgrade guidance in instruction. Do not invent steps
+not supported by the notes. Omit an entry if you cannot provide suitable guidance."""
 
 
 def _commit_block(c: Commit) -> str:
@@ -60,8 +62,9 @@ def analyze(commits: list[Commit], llm: StructuredLLM, version: str = "Unrelease
                 notes[c.sha] = classify(c)
 
     ordered = [notes[c.sha] for c in commits]
+    breaking = {n.sha for n in ordered if n.breaking}
     summary_lines = [
-        f"- [{n.category}]{' [BREAKING]' if n.breaking else ''} {n.summary}"
+        f"- [{n.category}]{f' [BREAKING] {n.sha}:' if n.breaking else ''} {n.summary}"
         for n in ordered
         if n.user_facing or n.breaking
     ]
@@ -74,7 +77,23 @@ def analyze(commits: list[Commit], llm: StructuredLLM, version: str = "Unrelease
     else:
         hl = Highlights(headline="Maintenance release", highlights=[], upgrade_notes=[])
 
-    if any(n.breaking for n in ordered) and not hl.upgrade_notes:
+    # Check coverage by commit identity, not just by whether the list is nonempty.
+    upgrade_by_sha: dict[str, str] = {}
+    for upgrade in hl.upgrade_notes:
+        instruction = upgrade.instruction.strip()
+        if upgrade.sha not in breaking:
+            issues.append(f"dropped upgrade note for unknown or non-breaking sha {upgrade.sha[:10]}")
+        elif not instruction:
+            issues.append(f"dropped blank upgrade note for {upgrade.sha[:10]}")
+        elif upgrade.sha in upgrade_by_sha:
+            issues.append(f"dropped duplicate upgrade note for {upgrade.sha[:10]}")
+        else:
+            upgrade_by_sha[upgrade.sha] = instruction
+    if breaking and not upgrade_by_sha:
         issues.append("breaking changes present but no upgrade notes were produced; review before publishing")
+    for note in ordered:
+        if note.breaking and note.sha not in upgrade_by_sha:
+            issues.append(f"missing upgrade note for breaking commit {note.sha[:10]}: {note.summary}")
 
-    return ReleaseNotes(version, hl.headline, hl.highlights, hl.upgrade_notes, ordered, by_sha, issues)
+    upgrades = [upgrade_by_sha[n.sha] for n in ordered if n.sha in upgrade_by_sha]
+    return ReleaseNotes(version, hl.headline, hl.highlights, upgrades, ordered, by_sha, issues)

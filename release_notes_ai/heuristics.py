@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from .models import BatchAnalysis, Commit, CommitNote, Highlights
+from .models import BatchAnalysis, Commit, CommitNote, Highlights, UpgradeNote
 
 PREFIXES = {
     "feat": "feature", "fix": "fix", "perf": "performance", "sec": "security", "security": "security",
@@ -61,11 +61,22 @@ class OfflineLLM:
             shas = re.findall(r"^sha: ([0-9a-f]{40})$", prompt, flags=re.M)
             return BatchAnalysis(notes=[classify(self._commits[s]) for s in shas])
         if schema is Highlights:
-            lines = [ln[2:] for ln in prompt.splitlines() if ln.startswith("- [feature]") or ln.startswith("- [fix]")]
-            breaking = [ln[2:] for ln in prompt.splitlines() if "BREAKING" in ln]
+            notes = [
+                (match["category"], match["sha"], match["summary"])
+                for line in prompt.splitlines()
+                if (match := re.fullmatch(
+                    r"- \[(?P<category>\w+)\](?: \[BREAKING\] (?P<sha>[0-9a-f]{40}):)? (?P<summary>.*)",
+                    line,
+                ))
+            ]
+            highlights = [summary for category, _, summary in notes if category in ("feature", "fix")]
             return Highlights(
-                headline=f"{len(lines)} user-facing changes",
-                highlights=[ln.rsplit("] ", 1)[-1] for ln in lines[:5]],
-                upgrade_notes=[ln.rsplit("] ", 1)[-1] for ln in breaking],
+                headline=f"{len(highlights)} user-facing changes",
+                highlights=highlights[:5],
+                upgrade_notes=[
+                    UpgradeNote(sha=sha, instruction=summary)
+                    for _, sha, summary in notes
+                    if sha is not None
+                ],
             )
         raise TypeError(f"OfflineLLM cannot produce {schema.__name__}")
